@@ -1,31 +1,16 @@
-Probably not, for two reasons.
+What gets you to 10 minutes or more
 
-1. It's in the wrong place
+Long-task mode is the supported way to run past the limit. It breaks the work into several requests, each under 290 seconds, and your client chains them:
 
-The docs I found put the flag inside databricks_options, not at the top level of the payload:
+Send the request with "databricks_options": {"long_task": true} and "stream": true.
+When the stream emits a task_continue_request item, send a follow-up that includes the prior messages, that item, and a task_continue_response with a matching continue_request_id.
+Repeat until a response arrives with no checkpoint. The total can run well past 10 minutes.
 
-python
-payload["databricks_options"] = {"long_task": True}
-payload["stream"] = True
+The "network error" you saw in your chatbot may be this same issue. If your client doesn't handle the task_continue_request event, the chat will look like it failed when it was actually asking to continue.
 
-A top-level payload['long_task'] = True is most likely ignored, or rejected as an unknown field, so the request would behave exactly as before. If you already have a databricks_options dict in the payload, add the key to it rather than overwriting it:
+Things to keep in mind
+A single slow step can still fail. The checkpoint only happens between steps. If one Genie query or one model call takes more than 290 seconds by itself, long-task mode can't help. In that case, speed up that step, for example by simplifying the Genie space, narrowing its tables, or optimizing the query.
+Your own stack has timeouts too. Make sure your proxy, load balancer, web framework, and browser fetch settings allow long-lived streaming connections. Otherwise they may cut the connection before Databricks does.
+Show progress in the UI. Streaming the intermediate events keeps the user informed and helps keep the connection alive.
 
-python
-payload.setdefault("databricks_options", {})["long_task"] = True
-2. The flag alone isn't enough
-
-Turning on long-task mode only makes the supervisor pause before the timeout and emit a task_continue_request item. Your code then has to send a follow-up request with the earlier messages, that item, and a matching task_continue_response. If nothing handles this, the chat will stop partway or show an error, even with the flag set correctly.
-
-You also need stream: true, since the continuation request arrives as an event in the stream.
-
-Checklist
-databricks_options: {"long_task": true} is in the payload
-stream: true is set
-Your code detects task_continue_request in the stream
-It sends the follow-up with task_continue_response (same continue_request_id) and repeats until there's no more checkpoint
-No short timeouts in your client, backend, or proxy
-How to check it works
-
-Log the raw stream for a long question. If long-task mode is active, you should see a task_continue_request item shortly before the 290-second mark. If you never see one, the flag isn't being applied (check the payload placement). If you see it and the chat still fails, the continuation step is the missing piece.
-
-If you paste the code that builds and sends the request, I can point out the exact changes.
+If you want, I can sketch the client loop that handles task_continue_request automatically. Is your chatbot backend in Python or JavaScript?
